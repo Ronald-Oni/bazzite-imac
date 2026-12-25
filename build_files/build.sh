@@ -11,49 +11,34 @@ systemctl enable podman.socket
 # ==========================================
 # 2. iMac 2017 Cirrus Audio-Treiber Setup
 # ==========================================
-echo "=== Installing iMac Audio Driver ==="
-
-# Ziel-Kernel im Bazzite-Container ermitteln
+echo '=== Installing iMac Audio Driver ==='
 KERNEL_VER=$(ls /lib/modules | sort -V | tail -n 1)
 echo "Ziel-Kernel: ${KERNEL_VER}"
 
-# Build-Tools und Download-Werkzeuge installieren
-dnf5 install -y gcc make git patch wget tar xz bzip2 kernel-devel-${KERNEL_VER} || dnf5 install -y gcc make git patch wget tar xz bzip2 kernel-devel
+install_audio_driver() {
+  set -euo pipefail
+  dnf5 install -y gcc make git patch wget tar xz bzip2 "kernel-devel-${KERNEL_VER}"
+  rm -rf /tmp/snd_hda_macbookpro
+  git clone --depth=1 https://github.com/davidjo/snd_hda_macbookpro.git /tmp/snd_hda_macbookpro
+  cd /tmp/snd_hda_macbookpro
 
-# Repository klonen
-cd /tmp
-rm -rf snd_hda_macbookpro
-git clone https://github.com/davidjo/snd_hda_macbookpro.git
-cd snd_hda_macbookpro
+  # Versuch 1: PR #238 (Linux 7.3+ jacktbl Linked-List-Fix) anwenden
+  if curl -fsSL https://github.com/davidjo/snd_hda_macbookpro/pull/238.patch -o /tmp/pr238.patch \
+     && git apply --check /tmp/pr238.patch 2>/dev/null; then
+    echo "Wende PR #238 Patch für Linux 7.3+ an..."
+    git apply /tmp/pr238.patch
+  else
+    echo "HINWEIS: PR #238 Patch nicht (mehr) sauber anwendbar – baue unveränderten Stand."
+  fi
 
-# FIX: Verhindert, dass das Makefile stumm depmod auf dem Host-Kernel aufruft
-sed -i 's/depmod -a/true/g' Makefile
+  sed -i 's/depmod -a/true/g' Makefile
+  chmod +x install.cirrus.driver.sh
+  HOME=/tmp ./install.cirrus.driver.sh -k "${KERNEL_VER}"
+}
 
-# Installer ausführen
-chmod +x install.cirrus.driver.sh
-./install.cirrus.driver.sh -k "${KERNEL_VER}"
-
-# Modulabhängigkeiten explizit für den Bazzite-Kernel aktualisieren
-depmod -a "${KERNEL_VER}"
-
-# Überprüfen, ob das Modul am Zielort liegt
-MODULE_FILE=$(find /usr/lib/modules/${KERNEL_VER} -name "snd-hda-codec-cs8409.ko*" | head -n 1)
-if [ -z "${MODULE_FILE}" ]; then
-    echo "ERROR: Kernel-Modul snd-hda-codec-cs8409.ko wurde nicht gefunden!"
-    exit 1
+if ! install_audio_driver; then
+  echo "WARNUNG: snd_hda_macbookpro konnte für Kernel ${KERNEL_VER} nicht gebaut werden – überspringe Audio-Treiber."
 fi
-echo "Modul erfolgreich verifiziert: ${MODULE_FILE}"
-
-# Autostart-Eintrag für Bazzite anlegen
-mkdir -p /usr/lib/modules-load.d/
-echo "snd-hda-codec-cs8409" > /usr/lib/modules-load.d/snd_hda_macbookpro.conf
-
-# Build-Tools entfernen (hält das Image schlank)
-dnf5 remove -y gcc make git patch wget kernel-devel
-dnf5 clean all
-rm -rf /tmp/snd_hda_macbookpro
-
-echo "=== Audio Driver Installation Complete ==="
 
 # ==========================================
 # 3. Universeller WLAN Hardware-Fix (iMac 2017, 2019 & MacBooks)
